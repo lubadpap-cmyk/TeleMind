@@ -1,0 +1,30 @@
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Telethon active Telegram sessions (Contains credentials, DO NOT SHARE!)
+*.session
+*.session-*
+*.session.*
+
+# Local chat history cache
+chat_histories.json
+chat_histories.json.*
+*.log
+
+# Python bytecode & cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Virtual Environments
+venv/
+.venv/
+env/
+.env/
+
+# IDE configurations
+.vscode/
+.idea/

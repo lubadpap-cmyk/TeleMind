@@ -1,6 +1,6 @@
 """
 Telegram AI Userbot — An intelligent, human-like automated reply assistant
-powered by Google Gemini, Groq (Llama 3.3), or local LLMs (via Ollama/LM Studio).
+powered by Google Gemini, Groq, or local LLMs (via Ollama/LM Studio).
 """
 import sys
 import os
@@ -11,6 +11,7 @@ import random
 import json
 from collections import defaultdict
 from dotenv import load_dotenv
+from telethon import TelegramClient, errors, events
 
 # Reconfigure console streams to UTF-8 on Windows to prevent UnicodeEncodeError
 if sys.platform.startswith("win"):
@@ -52,7 +53,8 @@ GROQ_KEYS = [k.strip() for k in GROQ_KEYS_RAW.split(",") if k.strip()] if GROQ_K
 if not GROQ_KEYS and GROQ_API_KEY:
     GROQ_KEYS = [GROQ_API_KEY.strip()]
 
-GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
+LOCAL_AI_FALLBACK = os.getenv("LOCAL_AI_FALLBACK", "true").lower() == "true"
 LOCAL_AI_BASE_URL = os.getenv("LOCAL_AI_BASE_URL", "http://localhost:11434/v1")
 LOCAL_AI_MODEL = os.getenv("LOCAL_AI_MODEL", "llama3.2:1b")
 
@@ -288,7 +290,7 @@ def get_engine_attempts() -> list[str]:
             configured.append(eng)
         elif eng == "groq" and groq_clients:
             configured.append(eng)
-        elif eng == "local" and local_ai_client is not None:
+        elif eng == "local" and local_ai_client is not None and (AI_ENGINE == "local" or LOCAL_AI_FALLBACK):
             configured.append(eng)
 
     # Put healthy engines first, then cooldown ones as a last-resort backup
@@ -434,24 +436,8 @@ async def generate_response(chat_id: int, user_message: str) -> str:
     return "сорри, все нейросети прилегли, напиши чуть позже 😅"
 
 
-# --- Telethon Client Instantiation ---
-from telethon import TelegramClient, events
-
-client = TelegramClient(
-    "my_account",
-    int(API_ID),
-    API_HASH,
-    system_version="4.16.30-x64",
-    device_model="Windows PC",
-    app_version="1.0.0",
-    lang_code="en",
-    system_lang_code="en-US"
-)
-
-
 # --- Self-Admin Commands (Executed by typing to yourself or Saved Messages) ---
 
-@client.on(events.NewMessage(outgoing=True, pattern=r"^\.ai (on|off)$"))
 async def toggle_ai(event):
     """Enable or disable auto-reply. Usage: .ai on / .ai off"""
     global auto_reply_enabled
@@ -473,7 +459,6 @@ async def toggle_ai(event):
     logger.info(f"AI Auto-Reply state: {'ENABLED' if auto_reply_enabled else 'DISABLED'}")
 
 
-@client.on(events.NewMessage(outgoing=True, pattern=r"^\.ai instant (on|off)$"))
 async def toggle_instant(event):
     """Enable or disable instant replies. Usage: .ai instant on / .ai instant off"""
     global INSTANT_REPLY
@@ -495,7 +480,6 @@ async def toggle_instant(event):
     logger.info(f"AI Instant Reply state: {'ENABLED' if INSTANT_REPLY else 'DISABLED'}")
 
 
-@client.on(events.NewMessage(outgoing=True, pattern=r"^\.ai engine (gemini|groq|local)$"))
 async def switch_engine(event):
     """Switch active AI engine. Usage: .ai engine gemini / .ai engine groq / .ai engine local"""
     global AI_ENGINE
@@ -537,7 +521,6 @@ async def switch_engine(event):
     logger.info(f"AI Engine manually switched to: {AI_ENGINE.upper()}")
 
 
-@client.on(events.NewMessage(outgoing=True, pattern=r"^\.ai model (.+)$"))
 async def switch_model(event):
     """Switch the model for the active engine. Usage: .ai model <model_name>"""
     global MODEL, GROQ_MODEL, LOCAL_AI_MODEL
@@ -557,7 +540,6 @@ async def switch_model(event):
     logger.info(f"Model for {AI_ENGINE.upper()} switched to: {new_model}")
 
 
-@client.on(events.NewMessage(outgoing=True, pattern=r"^\.ai clear$"))
 async def clear_context(event):
     """Wipe history context for the current chat. Usage: .ai clear"""
     chat_id = event.chat_id
@@ -569,7 +551,6 @@ async def clear_context(event):
         pass
 
 
-@client.on(events.NewMessage(outgoing=True, pattern=r"^\.ai status$"))
 async def ai_status(event):
     """Display active bot stats and engine health. Usage: .ai status"""
     status = "✅ ENABLED" if auto_reply_enabled else "⛔ DISABLED"
@@ -603,6 +584,8 @@ async def ai_status(event):
             local_info = f"  • Local Ollama: `{LOCAL_AI_MODEL}` ⏳ Cooldown ({remaining}s)"
         elif AI_ENGINE == "local":
             local_info = f"  • Local Ollama: `{LOCAL_AI_MODEL}` 🟢 Active & Healthy"
+        elif not LOCAL_AI_FALLBACK:
+            local_info = f"  • Local Ollama: `{LOCAL_AI_MODEL}` (automatic fallback disabled)"
         else:
             local_info = f"  • Local Ollama: `{LOCAL_AI_MODEL}` 🔵 Ready & Healthy"
 
@@ -629,7 +612,6 @@ active_accumulators = {}
 message_buffers = defaultdict(list)
 
 
-@client.on(events.NewMessage(incoming=True))
 async def handle_incoming(event):
     """Fires on incoming messages, filtering DMs and queuing them to simulate human behavior."""
     if not auto_reply_enabled:
@@ -746,7 +728,7 @@ async def process_reply(chat_id: int, combined_text: str, event):
     if INSTANT_REPLY:
         # Show typing status while generating to indicate immediate activity
         try:
-            async with client.action(event.input_chat, "typing"):
+            async with event.client.action(event.input_chat, "typing"):
                 original_reply = await generate_response(chat_id, combined_text)
         except Exception:
             original_reply = await generate_response(chat_id, combined_text)
@@ -775,7 +757,7 @@ async def process_reply(chat_id: int, combined_text: str, event):
     
     # Display the "typing..." status in chat
     try:
-        async with client.action(event.input_chat, "typing"):
+        async with event.client.action(event.input_chat, "typing"):
             await asyncio.sleep(delay)
     except Exception as e:
         logger.warning(f"Failed to send typing status: {e}")
@@ -793,7 +775,7 @@ async def process_reply(chat_id: int, combined_text: str, event):
         await asyncio.sleep(correction_delay)
         
         try:
-            async with client.action(event.input_chat, "typing"):
+            async with event.client.action(event.input_chat, "typing"):
                 await asyncio.sleep(0.6)
         except Exception:
             await asyncio.sleep(0.6)
@@ -805,23 +787,27 @@ async def process_reply(chat_id: int, combined_text: str, event):
 
 # --- Startup Sequence ---
 
-async def my_password_callback():
-    """Handles Telegram 2FA Cloud Password prompt securely in console."""
-    env_password = os.getenv("TG_PASSWORD")
-    if env_password:
-        logger.info("🔑 Utilizing Telegram 2FA cloud password from .env file")
-        return env_password
-
-    print("\n" + "═" * 60)
-    print("🔑 Telegram requested your 2FA Cloud Password.")
-    print("⚠️  IMPORTANT: Characters will NOT show on the screen when you type or paste!")
-    print("   This is standard secure terminal behavior.")
-    print("   Type/paste your password and press ENTER.")
-    print("═" * 60 + "\n")
-
+async def login(client):
+    """Try the configured password once, then prompt for any retries."""
     import getpass
-    loop = asyncio.get_event_loop()
-    return await loop.run_in_executor(None, getpass.getpass, "Enter Cloud Password: ")
+
+    saved_password = os.getenv("TG_PASSWORD")
+
+    async def prompt_password():
+        nonlocal saved_password
+        if saved_password and saved_password != "your_cloud_password_here":
+            password, saved_password = saved_password, None
+            return password
+
+        print("Telegram запрашивает облачный пароль двухэтапной аутентификации.")
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(None, getpass.getpass, "Облачный пароль (ввод скрыт): ")
+
+    try:
+        await client.start(password=prompt_password)
+    except errors.PasswordHashInvalidError:
+        await client.disconnect()
+        raise SystemExit("Telegram отклонил облачный пароль. Проверь раскладку и Caps Lock.") from None
 
 
 async def main():
@@ -854,7 +840,26 @@ async def main():
     load_histories()
 
     global my_user_id, my_username
-    await client.start(password=my_password_callback)
+    # Telethon needs a running event loop during construction on Python 3.14.
+    client = TelegramClient(
+        "my_account",
+        int(API_ID),
+        API_HASH,
+        system_version="4.16.30-x64",
+        device_model="Windows PC",
+        app_version="1.0.0",
+        lang_code="en",
+        system_lang_code="en-US"
+    )
+    client.add_event_handler(toggle_ai, events.NewMessage(outgoing=True, pattern=r"^\.ai (on|off)$"))
+    client.add_event_handler(toggle_instant, events.NewMessage(outgoing=True, pattern=r"^\.ai instant (on|off)$"))
+    client.add_event_handler(switch_engine, events.NewMessage(outgoing=True, pattern=r"^\.ai engine (gemini|groq|local)$"))
+    client.add_event_handler(switch_model, events.NewMessage(outgoing=True, pattern=r"^\.ai model (.+)$"))
+    client.add_event_handler(clear_context, events.NewMessage(outgoing=True, pattern=r"^\.ai clear$"))
+    client.add_event_handler(ai_status, events.NewMessage(outgoing=True, pattern=r"^\.ai status$"))
+    client.add_event_handler(handle_incoming, events.NewMessage(incoming=True))
+
+    await login(client)
     me = await client.get_me()
     my_user_id = me.id
     my_username = me.username or ""
